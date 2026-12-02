@@ -134,9 +134,9 @@ test('长廊提供平面模式、键盘按钮和系统减少动态效果适配',
 });
 
 test('整合版使用可部署的相对资源，后续功能与首页在同一文档',()=>{
-  assert.match(html,/immersive-corridor\.css\?v=20261025-1/);
+  assert.match(html,/immersive-corridor\.css\?v=\d{8}-\d+/);
   assert.match(html,/travel-stars\.js\?v=20261025-1/);
-  assert.match(html,/immersive-corridor\.js\?v=20261025-1/);
+  assert.match(html,/immersive-corridor\.js\?v=\d{8}-\d+/);
   assert.doesNotMatch(html,/__design|variant-d|<base\b/);
   const integrated=fs.readFileSync(path.join(root,'immersive-corridor.js'),'utf8');
   const css=fs.readFileSync(path.join(root,'immersive-corridor.css'),'utf8');

@@ -82,6 +82,7 @@
     var stage=section.querySelector('.d-stage'),frame=section.querySelector('.d-frame');
     var space=section.querySelector('.d-space'),world=section.querySelector('.d-world');
     var intro=section.querySelector('.d-intro'),status=section.querySelector('#corridor-status');
+    var retry=section.querySelector('[data-d-retry]');
     var stars=win.TravelStars?win.TravelStars.create(frame,win):null;
     var starToggle=section.querySelector('[data-d-stars]');
     if(starToggle&&stars)starToggle.addEventListener('click',function(){var active=stars.toggle();starToggle.setAttribute('aria-label',active?'暂停星尘动画':'开启星尘动画');starToggle.setAttribute('aria-pressed',String(!active));starToggle.title=active?'暂停星尘':'开启星尘';});
@@ -89,10 +90,12 @@
     var toggle=section.querySelector('[data-d-mode]'),dialog=doc.querySelector('#corridor-memory');
     var reduced=win.matchMedia('(prefers-reduced-motion: reduce)');
     var coarse=win.matchMedia('(max-width:700px)');
-    var items=[],cards=[],geometry=[],authenticated=false,signature='',version=0,manualFlat=false;
-    var mm=null,pointerCleanup=null,scrollTween=null,timers=[],camera={progress:0};
+    var items=[],cards=[],geometry=[],authenticated=false,version=0,manualFlat=false;
+    var mm=null,pointerCleanup=null,scrollTween=null,camera={progress:0};
     var frameCache='',cardSetters=[],cardCache=[],worldZ=null;
     var size={width:1280,height:720},selected=null,opener=null,closing=false,dialogAnimation=null,oldOverflow='';
+
+    var latestData=null, retrying=false, session=0;
 
     function closeMemory(animate){
       if(closing&&animate)return;
@@ -138,8 +141,9 @@
       var link=dialog.querySelector('[data-memory-record]');link.hidden=!record;
       if(record)link.href='#memory-record-'+entry.recordIndex;
       var image=dialog.querySelector('img'),source=button.querySelector('img').getBoundingClientRect();
-      var url=entry.media.poster_url||entry.media.cover_url||entry.media.url;
-      image.src=options.resolveUrl?options.resolveUrl(url):entry.previewUrl;image.alt=title;
+      var sourceUrl=previewSource(entry);
+      var resolvedUrl=options.resolveUrl?options.resolveUrl(sourceUrl):entry.previewUrl;
+      image.src=resolvedUrl||(entry.loaded?entry.image.src:'');image.alt=title;
       image.width=entry.width||1200;image.height=entry.height||900;
       oldOverflow=doc.body.style.overflow||'';doc.body.style.overflow='hidden';
       dialog.style.setProperty('--d-backdrop','0');dialog.showModal();if(stars)stars.setSuspended(true);
@@ -228,55 +232,154 @@
       });
       win.ScrollTrigger.refresh();restoreNotebook();
     }
-    function draw(){
-      timers.forEach(function(timer){win.clearTimeout(timer);});timers=[];
-      world.replaceChildren();var generation=version;
-      cards=items.map(function(entry,index){
-        var card=doc.createElement('figure');card.className='d-photo';
-        var button=doc.createElement('button');button.type='button';
-        var caption=entry.caption||(entry.record&&entry.record.title)||entry.media.city||'旅途中的一刻';
-        button.setAttribute('aria-label','查看回忆：'+caption+'，第 '+(index+1)+' 张');
-        var image=doc.createElement('img');image.alt=caption;image.decoding='async';image.width=1200;image.height=900;
-        var settled=false,timer=win.setTimeout(failed,30000);timers.push(timer);
-        function current(){return authenticated&&generation===version&&card.isConnected&&!settled;}
-        function failed(){
-          if(!current())return;settled=true;win.clearTimeout(timer);entry.failed=true;card.hidden=true;image.removeAttribute('src');
-          if(items.every(function(item){return item.failed;})){status.hidden=false;status.textContent='照片暂时未能加载，请到相册重试。';}
+    function previewSource(entry){
+      return entry.media.poster_url||entry.media.cover_url||entry.media.url;
+    }
+
+    function updateStatus(){
+      var hasFailed=items.some(function(entry){return entry.failed;});
+      if(retry){
+        retry.hidden=!authenticated||(!hasFailed&&!retrying);
+        retry.disabled=retrying;
+        retry.textContent=retrying?'正在重试…':'重试加载照片';
+      }
+      status.hidden=items.some(function(entry){return entry.loaded;});
+      var state=latestData.status;
+      if(!authenticated){
+        status.textContent=doc.body.dataset.authenticated==='true'&&state==='loading'
+          ?'正在连接我们的相册…':'登录后，走进我们的照片长廊。';
+      }else if(items.length){
+        status.textContent=retrying||items.some(function(entry){return !entry.failed;})
+          ?'正在展开相册…':'照片暂时未能加载。';
+      }else{
+        status.textContent=state==='loading'?'正在展开相册…':state==='error'?'相册暂未连接，请稍后重试。':'相册还没有照片。';
+      }
+    }
+
+    function createCard(entry){
+      var card=doc.createElement('figure');
+      card.className='d-photo';
+      var button=doc.createElement('button');
+      button.type='button';
+      var caption=doc.createElement('figcaption');
+      card.append(button,caption);
+      entry.card=card;
+      entry.button=button;
+      entry.captionNode=caption;
+      button.addEventListener('click',function(){openMemory(entry,button);});
+      button.addEventListener('focus',function(){
+        if(!button.matches(':focus-visible')||!scrollTween||!scrollTween.scrollTrigger)return;
+        var pair=Math.floor(items.indexOf(entry)/2),st=scrollTween.scrollTrigger;
+        var progress=pairProgress(pair,items.length);
+        win.scrollTo({top:st.start+progress*(st.end-st.start),behavior:'instant'});
+      });
+    }
+
+    function loadPhoto(entry){
+      win.clearTimeout(entry.timer);
+      var image=doc.createElement('img');
+      image.decoding='async';
+      image.width=1200;
+      image.height=900;
+      entry.image=image;
+      entry.attemptedUrl=entry.previewUrl;
+      entry.failed=!entry.previewUrl;
+      entry.card.hidden=true;
+      entry.button.replaceChildren(image);
+      if(entry.failed)return;
+
+      function current(){return authenticated&&entry.image===image&&items.includes(entry)&&!entry.failed&&!entry.loaded;}
+      function failed(){
+        if(!current())return;
+        win.clearTimeout(entry.timer);
+        entry.failed=true;
+        image.removeAttribute('src');
+        if(entry.previewUrl&&entry.previewUrl!==entry.attemptedUrl){
+          loadPhoto(entry);
+          imageLabel(entry);
         }
-        image.addEventListener('error',failed);
-        image.addEventListener('load',function(){
-          if(!current())return;settled=true;win.clearTimeout(timer);entry.width=image.naturalWidth;entry.height=image.naturalHeight;
-          image.width=entry.width;image.height=entry.height;status.hidden=true;status.textContent='';
-          if(scrollTween){geometry[index]=placeCard(card,index);cardCache[index]=null;paint();}
-        });
-        var text=doc.createElement('figcaption');text.textContent=caption;
-        button.append(image);card.append(button,text);world.append(card);image.src=entry.previewUrl;
-        button.addEventListener('click',function(){openMemory(entry,button);});
-        button.addEventListener('focus',function(){
-          if(!button.matches(':focus-visible'))return;
-          if(!scrollTween||!scrollTween.scrollTrigger)return;
-          var pair=Math.floor(index/2),st=scrollTween.scrollTrigger;
-          var progress=pairProgress(pair,items.length);
-          win.scrollTo({top:st.start+progress*(st.end-st.start),behavior:'instant'});
-        });
-        return card;
+        updateStatus();
+      }
+      image.addEventListener('error',failed);
+      image.addEventListener('load',function(){
+        if(!current())return;
+        win.clearTimeout(entry.timer);
+        entry.loaded=true;
+        entry.card.hidden=false;
+        entry.width=image.width=image.naturalWidth;
+        entry.height=image.height=image.naturalHeight;
+        var index=items.indexOf(entry);
+        if(scrollTween){geometry[index]=placeCard(entry.card,index);cardCache[index]=null;paint();}
+        updateStatus();
       });
-      setup();
+      entry.timer=win.setTimeout(failed,30000);
+      image.src=entry.attemptedUrl;
     }
-    async function update(data){
+
+    function imageLabel(entry){
+      var caption=entry.caption||(entry.record&&entry.record.title)||entry.media.city||'旅途中的一刻';
+      entry.captionNode.textContent=caption;
+      entry.image.alt=caption;
+      entry.button.setAttribute('aria-label','查看回忆：'+caption+'，第 '+(items.indexOf(entry)+1)+' 张');
+    }
+
+    function update(data,retryFailed){
+      var firstUpdate=latestData===null;
+      latestData=data;
       authenticated=!!data.authenticated;
-      if(!authenticated){version++;signature='';closeMemory(false);items=[];draw();status.hidden=false;
-        status.textContent=doc.body.dataset.authenticated==='true'&&data.status==='loading'?'正在连接我们的相册…':'登录后，走进我们的照片长廊。';return;}
-      var candidates=choosePhotos(data.photos,data.records,options.selection,20);
-      candidates.forEach(function(entry){
-        var url=entry.media.poster_url||entry.media.cover_url||entry.media.url;entry.previewUrl=options.resolveUrl?options.resolveUrl(url):url;
-        if(!entry.record&&options.recordForPhoto){var match=options.recordForPhoto(entry.media);if(match){entry.record=match.record;entry.recordIndex=match.recordIndex;}}
+      if(!authenticated){session++;retrying=false;}
+      var previous=items;
+      var previousByKey=new Map(previous.map(function(entry){return [entry.key,entry];}));
+      var candidates=authenticated?choosePhotos(data.photos,data.records,options.selection,20):[];
+      items=candidates.map(function(candidate){
+        var source=previewSource(candidate);
+        var key=JSON.stringify([candidate.media.url,source]);
+        var entry=previousByKey.get(key)||{key:key};
+        if(!candidate.record&&options.recordForPhoto){
+          var match=options.recordForPhoto(candidate.media);
+          if(match){candidate.record=match.record;candidate.recordIndex=match.recordIndex;}
+        }
+        // Refresh metadata and links without evicting a decoded image.
+        Object.assign(entry,candidate,{record:candidate.record,recordIndex:candidate.recordIndex,previewUrl:options.resolveUrl?options.resolveUrl(source):source});
+        return entry;
       });
-      var next=JSON.stringify(candidates.map(function(entry){return [entry.media.id,entry.previewUrl,entry.record];}));
-      if(next===signature){if(!candidates.length)status.textContent=data.status==='loading'?'正在展开相册…':data.status==='error'?'相册暂未连接，请稍后重试。':'相册还没有照片。';return;}
-      version++;signature=next;closeMemory(false);items=candidates.filter(function(entry){return !!entry.previewUrl;});draw();
-      status.hidden=false;status.textContent=candidates.length?(items.length||data.status==='loading'?'正在展开相册…':'照片暂时未能加载，请到相册重试。'):data.status==='loading'?'正在展开相册…':data.status==='error'?'相册暂未连接，请稍后重试。':'相册还没有照片。';
+      var layoutChanged=items.length!==previous.length||items.some(function(entry,index){return entry!==previous[index];});
+      if(layoutChanged||!authenticated){
+        version++;
+        closeMemory(false);
+        previous.forEach(function(entry){
+          if(!items.includes(entry))win.clearTimeout(entry.timer);
+        });
+      }
+      items.forEach(function(entry){
+        if(!entry.card)createCard(entry);
+        if(!entry.image||(entry.failed&&(retryFailed||entry.previewUrl!==entry.attemptedUrl)))loadPhoto(entry);
+        imageLabel(entry);
+      });
+      if(layoutChanged||firstUpdate){
+        cards=items.map(function(entry){return entry.card;});
+        world.replaceChildren.apply(world,cards);
+        setup();
+      }
+      updateStatus();
     }
+
+    if(retry)retry.addEventListener('click',async function(){
+      if(!authenticated||retrying)return;
+      var currentSession=session;
+      retrying=true;
+      updateStatus();
+      try{
+        if(options.prepareMedia)await options.prepareMedia(true);
+      }catch(_){
+        // Retry the existing URLs if renewal fails.
+      }finally{
+        if(currentSession===session){
+          retrying=false;
+          update(latestData,true);
+        }
+      }
+    });
     toggle.addEventListener('click',function(){manualFlat=!manualFlat;closeMemory(false);setup();section.scrollIntoView({behavior:'instant',block:'start'});});
     section.querySelectorAll('[data-d-step]').forEach(function(button){button.addEventListener('click',function(){
       if(!scrollTween||!scrollTween.scrollTrigger)return;

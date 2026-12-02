@@ -26,6 +26,8 @@ body.immersive-site{--paper:#f1f2f5;--corridor-ink:#20292e;--scene:#17282f;backg
 .d-photo button:hover{outline:1px solid #d6e0df;outline-offset:8px}
 .d-photo button:focus-visible{outline:2px solid #f0ede5;outline-offset:8px}
 .immersive-site #corridor-status{position:absolute;z-index:10;left:20px;right:20px;top:52%;text-align:center;color:#d6e0df;font-size:15px;line-height:1.8;pointer-events:none}
+.d-retry{position:absolute;z-index:12;top:14px;left:16px;min-height:44px;padding:0 14px;border:1px solid #d7c4a66b;border-radius:24px;background:#070e18;color:#e3d5bd;font:inherit;font-size:13px;cursor:pointer}
+.d-retry:disabled{opacity:.7;cursor:wait}
 .d-controls{position:absolute;z-index:12;bottom:0;left:5%;right:5%;height:48px;display:flex;align-items:center;gap:10px;color:#4f6169}
 .d-controls button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:8px 12px;border:1px solid transparent;border-radius:50%;background:transparent;color:inherit;cursor:pointer;font:inherit;font-size:14px}
 .d-controls button:hover{border-color:currentColor}
