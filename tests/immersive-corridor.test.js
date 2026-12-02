@@ -34,16 +34,18 @@ test('手机和桌面的投影始终有限，并且前后两侧照片都有深�
   }
 });
 
-test('重复加载与退出登录清除私密场景，迟到事件不能恢复照片', async () => {
+test('链接刷新保留已加载照片，超时可原地重试，退出后忽略迟到事件', async () => {
   assert.equal(typeof motion.create, 'function');
   const listeners = new Map();
+  const timers = new Map();
+  let nextTimer = 0;
   function node() {
     return {style:{setProperty(){},removeProperty(){}},dataset:{},children:[],isConnected:true,
       classList:{toggle(){},add(){},remove(){}},open:false,
-      addEventListener(type,fn){this[type]=fn;},removeEventListener(){},setAttribute(){},removeAttribute(){},
-      append(...nodes){this.children.push(...nodes);},replaceChildren(){
+      addEventListener(type,fn){this[type]=fn;},removeEventListener(){},setAttribute(){},removeAttribute(name){delete this[name];},
+      append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){
         const drop=n=>{n.isConnected=false;n.children.forEach(drop);};
-        this.children.forEach(drop);this.children=[];
+        this.children.filter(n=>!nodes.includes(n)).forEach(drop);this.children=nodes;
       },getBoundingClientRect(){return {width:1280,height:720,top:80,left:0};},
       close(){this.open=false;},focus(){}};
   }
@@ -53,9 +55,15 @@ test('重复加载与退出登录清除私密场景，迟到事件不能恢复�
   const section=node(); section.ownerDocument=doc;
   section.querySelector=selector=>doc.querySelector(selector);
   section.querySelectorAll=()=>[];
-  const root={gsap:{set(){},matchMedia(){throw new Error('减少动态时不应创建动画');}},ScrollTrigger:{},matchMedia:()=>({matches:true,addEventListener(){}}),setTimeout:()=>1,clearTimeout(){},
+  const root={gsap:{set(){},matchMedia(){throw new Error('减少动态时不应创建动画');}},ScrollTrigger:{},matchMedia:()=>({matches:true,addEventListener(){}}),setTimeout(fn,ms){assert.equal(ms,30000);timers.set(++nextTimer,fn);return nextTimer;},clearTimeout(id){timers.delete(id);},
     addEventListener(type,fn){listeners.set(type,fn);}};
-  const instance=motion.create(section,{resolveUrl:u=>u,selection:[]},root);
+  let suffix='';
+  let refreshes=0;
+  const instance=motion.create(section,{
+    resolveUrl:u=>u+suffix,
+    prepareMedia:async force=>{assert.equal(force,true);refreshes++;},
+    selection:[]
+  },root);
   const data={authenticated:true,photos:[{name:'IMG_5503.jpeg',url:'private.jpg'},{name:'IMG_3640.jpeg',url:'private-2.jpg'},{name:'IMG_3651.jpeg',url:'private-3.jpg'}],records:[],status:'ready'};
   await instance.update(data);
   await instance.update(data);
@@ -64,10 +72,33 @@ test('重复加载与退出登录清除私密场景，迟到事件不能恢复�
   assert.equal(wall.children.length,3);
   assert.equal(doc.querySelector('[data-d-mode]').disabled,true);
   assert.equal(doc.querySelector('[data-d-mode]').textContent,'已减少动态');
-  const lateImage=wall.children[0].children[0].children[0];
+  const loaded=wall.children[0].children[0].children[0];
+  loaded.naturalWidth=1200;
+  loaded.naturalHeight=900;
+  loaded.load();
+  const failed=wall.children[1].children[0].children[0];
+  failed.error();
+  const retry=doc.querySelector('[data-d-retry]');
+  assert.equal(retry.hidden,false);
+
+  suffix='?renewed';
+  await instance.update(data);
+  assert.equal(wall.children[0].children[0].children[0],loaded);
+  assert.ok(!loaded.src.includes('?renewed'));
+  const renewed=wall.children[1].children[0].children[0];
+  assert.notEqual(renewed,failed);
+  assert.match(renewed.src,/renewed/);
+  timers.get(nextTimer)();
+  assert.equal(renewed.src,undefined);
+  await retry.click();
+  assert.equal(refreshes,1);
+  assert.equal(wall.children[0].children[0].children[0],loaded);
+  const lateImage=wall.children[1].children[0].children[0];
+  assert.notEqual(lateImage,renewed);
   await instance.update({authenticated:false,photos:[],records:[],status:'ready'});
   lateImage.load();
   assert.equal(wall.children.length,0);
+  assert.equal(retry.hidden,true);
   assert.match(doc.querySelector('#corridor-status').textContent,/登录后/);
 });
 
